@@ -7,3 +7,4 @@ git:
 gui:
   skipDiscardChangeWarning: true
   skipNoStagedFilesWarning: true
+promptToReturnFromSubprocess: false
