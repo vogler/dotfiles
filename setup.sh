@@ -159,6 +159,16 @@ ln -sf `pwd`/.gitignore_global ~
 mkdir -p "$config/lazygit" && ln -sf {`pwd`/.config,"$config"}/lazygit/config.yml
 mkdir -p ~/.config/gdu && ln -sf `pwd`/.config/gdu/gdu.yaml ~/.config/gdu/gdu.yaml
 mkdir -p "$config/tuios" && ln -sf {`pwd`/.config,"$config"}/tuios/config.toml
+# rex: always reads ~/.config/rex on macOS; install launchd caffeinate watcher when rex is present
+mkdir -p ~/.config/rex
+ln -sf `pwd`/.config/rex/caffeinate.lua ~/.config/rex/caffeinate.lua
+ln -sf `pwd`/.config/rex/caffeinate-daemon.sh ~/.config/rex/caffeinate-daemon.sh
+if [ "$(uname)" == "Darwin" ] && has rex; then
+  mkdir -p ~/Library/LaunchAgents ~/Library/Logs
+  sed "s|__HOME__|$HOME|g" `pwd`/macos/Library/LaunchAgents/local.rex-caffeinate.plist.template > ~/Library/LaunchAgents/local.rex-caffeinate.plist
+  launchctl bootout "gui/$(id -u)/local.rex-caffeinate" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.rex-caffeinate.plist
+fi
 # claude code: merge portable settings instead of symlinking, since tuios/herdr/orca add machine-specific hooks/statusLine to ~/.claude/settings.json
 if has jq; then
   mkdir -p ~/.claude

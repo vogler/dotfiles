@@ -201,6 +201,7 @@ brew install warp # 147MB, fast rust-based terminal, bit more modern than iterm,
 brew install ghostty # 48M, nice, but pretty minimal features, only restores tabs with CWD but no session content (2025-03-03T23:28:15+01:00)
 brew install cmux # 172M, Ghostty-based terminal with vertical tabs and notifications for AI coding agents (2026-05-26T11:52:14+02:00) nice, also restores session contents, but without any marker and duplicated prompt and "Last login" lines; still seems like the best option currently
 brew install rex-app # 115M, Terminal multiplexer with persistent sessions (2026-12-09T14:58:31+01:00) nice UI, settings and shortcuts; Rex Server keeps session alive even when Rex.app is closed
+  # prevent macOS idle sleep while agents/programs in Rex are working: LaunchAgent local.rex-caffeinate installed via setup.sh (~/.config/rex/caffeinate-daemon.sh status)
 
 # terminal images
 brew install pngpaste # 80K, Paste PNG into files (2025-06-17T15:35:34+02:00) needed for img-clip.nvim to :PasteImage from clipboard (saves to assets/2025-06-17-15-40-53.png)
