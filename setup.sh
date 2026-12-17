@@ -163,6 +163,7 @@ mkdir -p "$config/tuios" && ln -sf {`pwd`/.config,"$config"}/tuios/config.toml
 mkdir -p ~/.config/rex
 ln -sf `pwd`/.config/rex/caffeinate.lua ~/.config/rex/caffeinate.lua
 ln -sf `pwd`/.config/rex/caffeinate-daemon.sh ~/.config/rex/caffeinate-daemon.sh
+ln -sf `pwd`/.config/rex/agy-session-start.sh ~/.config/rex/agy-session-start.sh
 if [ "$(uname)" == "Darwin" ] && has rex; then
   mkdir -p ~/Library/LaunchAgents ~/Library/Logs
   sed "s|__HOME__|$HOME|g" `pwd`/macos/Library/LaunchAgents/local.rex-caffeinate.plist.template > ~/Library/LaunchAgents/local.rex-caffeinate.plist
@@ -171,15 +172,19 @@ if [ "$(uname)" == "Darwin" ] && has rex; then
 fi
 # claude code: merge portable settings instead of symlinking, since tuios/herdr/orca add machine-specific hooks/statusLine to ~/.claude/settings.json
 if has jq; then
-  mkdir -p ~/.claude
   merge_json(){ [ -s "$1" ] || echo '{}' > "$1"; jq -s '.[0] * .[1]' "$1" - > "$1.tmp" && mv -f "$1.tmp" "$1"; }
+  mkdir -p ~/.claude
   merge_json ~/.claude/settings.json < .claude/settings.json
   echo '{"hasCompletedOnboarding": true}' | merge_json ~/.claude.json # skip theme picker on first start
 fi
 
 # gemini / antigravity + shared agent skills
-mkdir -p ~/.gemini/config ~/.agents/skills
+mkdir -p ~/.gemini/config ~/.gemini/antigravity-cli ~/.agents/skills
 ln -sf `pwd`/.gemini/GEMINI.md ~/.gemini/GEMINI.md
+ln -sf `pwd`/.gemini/antigravity-cli/title.sh ~/.gemini/antigravity-cli/title.sh
+if has jq; then
+  merge_json ~/.gemini/config/hooks.json < .gemini/config/hooks.json
+fi
 # agy discovers global skills in ~/.gemini/config/skills; migrate any existing ones and symlink to shared ~/.agents/skills
 if [ -d ~/.gemini/config/skills ] && [ ! -L ~/.gemini/config/skills ]; then
   mv ~/.gemini/config/skills/* ~/.agents/skills/ 2>/dev/null || true

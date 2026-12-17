@@ -1,0 +1,11 @@
+{
+  "rex-session-start": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "~/.config/rex/agy-session-start.sh",
+        "timeout": 5
+      }
+    ]
+  }
+}
