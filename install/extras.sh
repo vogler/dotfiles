@@ -9,6 +9,8 @@ npm install -g howfat # 1.2MB, show npm package size, #deps, #files, license as 
 npm install -g zx # 12.7MB, JS as replacement for shell scripts, https://github.com/google/zx
 npm install -g daff # 1.8MB, align and compare tables, can produce and apply tabular diffs, `daff a.csv b.csv`; git: works with `GIT_PAGER=less git diff` (can't have delta as pager); see .gitconfig and .config/git/attributes
 npm install -g git-split-diffs # 20MB, TS, Syntax highlighted side-by-side diffs in your terminal; alternative to delta (Rust)
+npm install -g chrome-devtools-mcp # Chrome DevTools CLI/MCP (`chrome-devtools start --autoConnect --no-usage-statistics --no-performance-crux`, requires chrome://inspect/#remote-debugging), bundles chrome-devtools-cli skill
+npm install -g @playwright/cli # Playwright CLI (`playwright-cli`), bundles playwright-cli skill
 # npm install -g marked # 410KB, markdown parser/compiler: `marked -o foo.html foo.md`
 
 # python/uv

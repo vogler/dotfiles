@@ -177,8 +177,26 @@ if has jq; then
   echo '{"hasCompletedOnboarding": true}' | merge_json ~/.claude.json # skip theme picker on first start
 fi
 
-# gemini / antigravity
-mkdir -p ~/.gemini && ln -sf `pwd`/.gemini/GEMINI.md ~/.gemini/GEMINI.md
+# gemini / antigravity + shared agent skills
+mkdir -p ~/.gemini/config ~/.agents/skills
+ln -sf `pwd`/.gemini/GEMINI.md ~/.gemini/GEMINI.md
+# agy discovers global skills in ~/.gemini/config/skills; migrate any existing ones and symlink to shared ~/.agents/skills
+if [ -d ~/.gemini/config/skills ] && [ ! -L ~/.gemini/config/skills ]; then
+  mv ~/.gemini/config/skills/* ~/.agents/skills/ 2>/dev/null || true
+  rmdir ~/.gemini/config/skills
+fi
+ln -sfn ../../.agents/skills ~/.gemini/config/skills
+# link skills bundled in global npm packages so npm updates keep them in sync
+if has npm; then
+  npm_root=$(npm root -g)
+  for skill_src in \
+    "$npm_root/chrome-devtools-mcp/skills/chrome-devtools-cli" \
+    "$npm_root/@playwright/cli/skills/playwright-cli"; do
+    if [ -d "$skill_src" ]; then
+      ln -sfn "$skill_src" ~/.agents/skills/"$(basename "$skill_src")"
+    fi
+  done
+fi
 
 # local scripts
 mkdir -p ~/.local/bin && ln -sfn `pwd`/bin/dl/mega/MegaDownload.sh ~/.local/bin/MegaDownload.sh
