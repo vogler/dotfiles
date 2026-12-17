@@ -180,6 +180,9 @@ fi
 # gemini / antigravity
 mkdir -p ~/.gemini && ln -sf `pwd`/.gemini/GEMINI.md ~/.gemini/GEMINI.md
 
+# local scripts
+mkdir -p ~/.local/bin && ln -sfn `pwd`/bin/dl/mega/MegaDownload.sh ~/.local/bin/MegaDownload.sh
+
 # zsh: fork of https://github.com/sorin-ionescu/prezto
 echo_bold ">> Get submodules"
 echo_bold ">> zsh: clone fork of prezto to ~/.zprezto"
