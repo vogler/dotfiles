@@ -39,7 +39,20 @@ brew install aldente # 28M, Menu bar tool to limit maximum charging percentage (
 
 # Quick Look extensions - https://github.com/sindresorhus/quick-look-plugins, more: https://github.com/haokaiyang/Mac-QuickLook
 # list with `pluginkit -m -p com.apple.quicklook.preview`
-brew install qlvideo # <1MB, Apple doc says quicklook generators are only called upon demand (so no overhead for mds?); deprecated: qlimagesize
+# Quick Look video (.mkv / x265): see install/macos/macos-26-upgrade.md
+# - Quick Look preview extensions run on demand (no background mds/Spotlight overhead); thumbnail/icon extensions run in Finder and can time out or grab black intro frames over SMB.
+# - macOS 26 (Tahoe)+: prefer `quicklook-video` (renamed from `qlvideo`); v3.x uses AVFoundation Media Extensions (Quick Look, QuickTime) + Spotlight importer (initial mds re-index for metadata/subtitles/chapters). Conflicts with QLCodec if both installed.
+# - macOS <= 15 (Sequoia): `quicklook-video` 3.x requires Tahoe and 2.x only shows static frames; use QLCodec (.appex) instead.
+# brew install --cask quicklook-video # renamed from qlvideo; macOS 26 (Tahoe)+, replaces QLCodec after upgrading
+if [ ! -d /Applications/QLCodec.app ]; then # https://github.com/Oil3/QLCodec - playable Quick Look for .mkv/x265 on macOS 11-26 (bundled as QLC.app, renamed to QLCodec.app; only enable QLC-quicklook, skip QLC-icons due to flaky SMB thumbnails)
+  dra download -s "QLC-extraMkvTypesSupport.zip" -o /tmp/QLCodec.zip Oil3/QLCodec &&
+    ditto -x -k /tmp/QLCodec.zip /tmp/qlcodec-extract &&
+    mv /tmp/qlcodec-extract/QLC.app /Applications/QLCodec.app &&
+    xattr -dr com.apple.quarantine /Applications/QLCodec.app &&
+    pluginkit -a "/Applications/QLCodec.app/Contents/PlugIns/QLC quicklook.appex" &&
+    pluginkit -e use -i com.oil3.QLC.QLC-quicklook &&
+    rm -rf /tmp/QLCodec.zip /tmp/qlcodec-extract
+fi
 # brew install quicklook-json # can click to fold json, but light theme not as nice as json printed by syntax-highlight, also slower; folding in quickjson didn't work at all
 # The following install to /Applications and need to be opened once for their quick look extension to register.
 # brew install glance # discontinued; need to open Glance.app first; replaces qlcolorcode qlmarkdown quicklook-json
