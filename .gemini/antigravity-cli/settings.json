@@ -1,0 +1,26 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/settings.json",
+  "showFeedbackSurvey": false,
+  "showTips": false,
+  "notifications": true,
+  "model": "Gemini 4 Neon (High)",
+  "title": {
+    "type": "command",
+    "command": "~/.gemini/antigravity-cli/title.sh",
+    "enabled": true
+  },
+  "allowNonWorkspaceAccess": true,
+  "toolPermission": "proceed-in-sandbox",
+  "permissions": {
+    "allow": [
+      "command(rex session rename)",
+      "command(rex session inspect)",
+      "mcp(playwright/*)",
+      "mcp(memory/*)",
+      "mcp(fetch/*)"
+    ],
+    "ask": [
+      "command(sudo)"
+    ]
+  }
+}

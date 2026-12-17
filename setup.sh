@@ -185,6 +185,9 @@ ln -sf `pwd`/.gemini/antigravity-cli/title.sh ~/.gemini/antigravity-cli/title.sh
 if has jq; then
   merge_json ~/.gemini/config/hooks.json < .gemini/config/hooks.json
 fi
+if has bun && [ -f .gemini/antigravity-cli/settings.json ]; then
+  bun bin/agy-settings.ts merge .gemini/antigravity-cli/settings.json
+fi
 # agy discovers global skills in ~/.gemini/config/skills; migrate any existing ones and symlink to shared ~/.agents/skills
 if [ -d ~/.gemini/config/skills ] && [ ! -L ~/.gemini/config/skills ]; then
   mv ~/.gemini/config/skills/* ~/.agents/skills/ 2>/dev/null || true

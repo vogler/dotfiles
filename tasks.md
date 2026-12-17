@@ -7,7 +7,7 @@
 
 ## Antigravity CLI (`agy`)
 
-- [ ] **Portable base `settings.json` in dotfiles**: Track non-sensitive defaults (e.g. `showTips`, `showFeedbackSurvey`, `title`, base `permissions.allow`, excluding `trustedWorkspaces`) in `dotfiles` and merge into `~/.gemini/antigravity-cli/settings.json` from [setup.sh](setup.sh) using array union (`unique`) for `permissions.{allow,deny,ask}`. Also add a quick way to diff local settings against documented defaults.
+- [x] **Portable base `settings.json` in dotfiles**: Tracked in [.gemini/antigravity-cli/settings.json](.gemini/antigravity-cli/settings.json) and merged/diffed via [bin/agy-settings.ts](bin/agy-settings.ts) in [setup.sh](setup.sh) (excluding `trustedWorkspaces` and unioning `permissions.{allow,ask,deny}`).
 - [ ] **Upstream Rex integration issues**: Track [OSC 7577 Program Resume Protocol (#1939)](https://github.com/google-antigravity/antigravity-cli/issues/1939) and OSC 7501 status fixes ([#1915](https://github.com/google-antigravity/antigravity-cli/issues/1915), [#1765](https://github.com/google-antigravity/antigravity-cli/issues/1765)).
 
 ## macOS
