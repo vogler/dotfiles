@@ -1,13 +1,13 @@
 #!/usr/bin/env bun
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
 // ============================================================================
-// Domain Types
+// Types
 // ============================================================================
 
 export type CliOptions = ReturnType<typeof parseCli>;
@@ -27,12 +27,6 @@ export interface Transfer {
   readonly state: string;
 }
 
-export interface QueueEntry {
-  readonly url: string;
-  readonly filename: string;
-  readonly title: string;
-}
-
 export interface QuotaHit {
   readonly remaining: readonly Transfer[];
   readonly waitSec: number;
@@ -49,7 +43,7 @@ interface Session {
 }
 
 // ============================================================================
-// Entry Point & Top-Down Orchestration
+// Entry Point & Top-Down Flow
 // ============================================================================
 
 async function main(): Promise<void> {
@@ -85,14 +79,17 @@ async function main(): Promise<void> {
   process.on("SIGTERM", onSignal);
 
   try {
-    if (options.keepAwake && !options.dryRun && Bun.which("caffeinate")) {
-      session.caffeinateProc = Bun.spawn(["caffeinate", "-i", "-w", String(process.pid)], {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
+    if (options.keepAwake && !options.dryRun) {
+      if (Bun.which("caffeinate")) {
+        session.caffeinateProc = Bun.spawn(["caffeinate", "-i", "-w", String(process.pid)], {
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+        console.log(c.dim("Keep-awake enabled (caffeinate -i): preventing idle standby; display may still turn off."));
+      } else {
+        console.error("Warning: caffeinate not found; system may sleep normally.");
+      }
     }
-
-    await migrateLegacyTsvQueue(config);
 
     for (let iteration = 1; ; iteration++) {
       const tabs =
@@ -102,20 +99,15 @@ async function main(): Promise<void> {
             : []
           : await collectChromeTabs(options.sortSmallest);
 
-      const partialFiles = await listFiles(config.videosDir, (n) => /^\.getxfer\..*\.mega$/.test(n));
-      const savedQueue = await readQueueFile(config.queueFile);
-
       if (options.dryRun) {
-        printDryRunPreview(config, options, tabs, savedQueue, partialFiles);
+        const partialFiles = await listFiles(config.videosDir, (n) => /^\.getxfer\..*\.mega$/.test(n));
+        printDryRunPreview(options, tabs, partialFiles);
         await runExtractStep(config, options);
         await runMoveStep(config, options, false);
         break;
       }
 
-      const quotaHit =
-        tabs.length > 0 || partialFiles.length > 0 || savedQueue.length > 0 || iteration > 1
-          ? await runDownloadIteration({ config, options, session, live, tabs, iteration })
-          : (console.log("No mega.nz file URLs or queued transfers found."), null);
+      const quotaHit = await runDownloadIteration({ config, options, session, live, tabs, iteration });
 
       await runExtractStep(config, options);
       await runMoveStep(config, options, quotaHit !== null);
@@ -164,11 +156,7 @@ async function runDownloadIteration(params: {
   const logStartLine = await countFileLines(config.megaServerLog);
   await ensureMegaStarted(session);
 
-  let iterOk = await pruneCompletedQueue(config);
-  const restored = await restoreQueueEntries(config);
-  iterOk += restored.completed;
-  let iterFail = restored.failed;
-
+  let iterFail = 0;
   if (tabs.length > 0) {
     const order = options.sortSmallest && options.explicitUrls.length === 0 ? "smallest first" : "tab order";
     section(iteration === 1 ? "Queueing MEGA Transfers" : `Iteration ${iteration}: Queueing New Tabs`);
@@ -176,10 +164,13 @@ async function runDownloadIteration(params: {
     iterFail += await queueTabUrls(config, options, tabs);
   }
 
-  iterOk += await pruneCompletedQueue(config);
   const mon = await monitorTransfers({ config, live, logStartLine });
-  iterOk += mon.completed + (await pruneCompletedQueue(config));
+  const iterOk = mon.completed;
   iterFail += mon.failed;
+
+  if (tabs.length === 0 && !mon.hadTransfers && iteration === 1) {
+    console.log("No mega.nz file URLs or queued transfers found.");
+  }
 
   session.totalOk += iterOk;
   session.totalFail += iterFail;
@@ -278,8 +269,10 @@ export function parseCli(argv: readonly string[]) {
 export function parseEnvText(text: string, homeDir = os.homedir()): Record<string, string> {
   const out: Record<string, string> = {};
   for (const raw of text.split(/\r?\n/)) {
-    const m = raw.trim().match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
-    if (!m || raw.trim().startsWith("#")) continue;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const m = trimmed.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+    if (!m) continue;
     let val = m[2]!.trim();
     if (val.startsWith("'") && val.endsWith("'") && val.length >= 2) {
       val = val.slice(1, -1);
@@ -303,8 +296,6 @@ function buildConfig(scriptDir: string, envFile: string, env: Record<string, str
     dlDir: env.MEGA_DL_DIR || path.join(home, "Downloads"),
     videosDir,
     extractScript: env.MEGA_EXTRACT_SCRIPT || path.join(scriptDir, "MegaExtract.sh"),
-    queueFile: env.MEGA_QUEUE_FILE || path.join(videosDir, ".mega_queue.json"),
-    legacyTsvQueueFile: path.join(videosDir, ".mega_queue.tsv"),
     megaServerLog: env.MEGA_SERVER_LOG || path.join(home, ".megaCmd", "megacmdserver.log"),
     winpcMac: env.WINPC_MAC || "",
     smbHost: env.WINPC_HOST || "",
@@ -319,7 +310,7 @@ function buildConfig(scriptDir: string, envFile: string, env: Record<string, str
 }
 
 // ============================================================================
-// Chrome Tabs & Backup Queue Store
+// Chrome Tabs
 // ============================================================================
 
 const UNIT_BYTES: Record<string, number> = { b: 1, kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3, tb: 1024 ** 4 };
@@ -327,13 +318,6 @@ const UNIT_BYTES: Record<string, number> = { b: 1, kb: 1024, mb: 1024 ** 2, gb: 
 export function parseSizeBytes(title: string): number {
   const m = title.match(/^(?:[^·]*·[ \u00a0]*)?(\d+(?:\.\d+)?)[ \u00a0]*(TB|GB|MB|KB|B)(?:[ \u00a0]|-|$)/i);
   return m ? Number(m[1]) * (UNIT_BYTES[m[2]!.toLowerCase()] ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
-}
-
-export function extractTitleFilename(title: string): string {
-  if (!title || title === "Download - MEGA") return "";
-  const cleaned = title.replace(/ - MEGA$/, "");
-  const m = cleaned.match(/^\d+(?:\.\d+)?\s*(?:TB|GB|MB|KB|B)\s*-\s*(.+)$/i);
-  return (m ? m[1]! : cleaned).trim();
 }
 
 export function parseChromeTabsJson(jsonText: string, sortSmallest: boolean): ChromeTab[] {
@@ -361,73 +345,11 @@ async function collectChromeTabs(sortSmallest: boolean): Promise<ChromeTab[]> {
   return res.exitCode === 0 && res.stdout.trim() ? parseChromeTabsJson(res.stdout, sortSmallest) : [];
 }
 
-export async function readQueueFile(queueFile: string): Promise<QueueEntry[]> {
-  if (!existsSync(queueFile)) return [];
-  try {
-    const raw: unknown = JSON.parse(await readFile(queueFile, "utf8"));
-    return Array.isArray(raw)
-      ? raw.filter(
-          (e): e is QueueEntry =>
-            Boolean(e) && typeof e === "object" && typeof e.url === "string" && typeof e.filename === "string" && typeof e.title === "string",
-        )
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-export async function writeQueueFile(queueFile: string, entries: readonly QueueEntry[]): Promise<void> {
-  if (entries.length === 0) return void (await unlink(queueFile).catch(() => undefined));
-  await mkdir(path.dirname(queueFile), { recursive: true });
-  const tmp = `${queueFile}.tmp.${process.pid}`;
-  await writeFile(tmp, `${JSON.stringify(entries, null, 2)}\n`, "utf8");
-  await Bun.$`mv ${tmp} ${queueFile}`.quiet();
-}
-
-export async function upsertQueueEntry(queueFile: string, entry: QueueEntry): Promise<void> {
-  const entries = await readQueueFile(queueFile);
-  const idx = entries.findIndex((e) => e.url === entry.url);
-  if (idx >= 0) {
-    const prev = entries[idx]!;
-    entries[idx] = { url: entry.url, filename: entry.filename || prev.filename, title: entry.title || prev.title };
-  } else {
-    entries.push(entry);
-  }
-  await writeQueueFile(queueFile, entries);
-}
-
-export async function removeQueueEntryByName(queueFile: string, targetName: string): Promise<void> {
-  if (!targetName || !existsSync(queueFile)) return;
-  const entries = await readQueueFile(queueFile);
-  const kept = entries.filter((e) => e.filename !== targetName && !(e.filename === "" && e.title.includes(targetName)));
-  if (kept.length !== entries.length) await writeQueueFile(queueFile, kept);
-}
-
-async function migrateLegacyTsvQueue(config: Config): Promise<void> {
-  if (!existsSync(config.legacyTsvQueueFile)) return;
-  const text = await readFile(config.legacyTsvQueueFile, "utf8").catch(() => "");
-  for (const line of text.split(/\r?\n/)) {
-    const [url = "", fname = "", title = ""] = line.split("\t");
-    if (url.trim()) await upsertQueueEntry(config.queueFile, { url, filename: fname === "-" ? "" : fname, title: title || url });
-  }
-  await unlink(config.legacyTsvQueueFile).catch(() => undefined);
-}
-
-async function pruneCompletedQueue(config: Config): Promise<number> {
-  let completed = 0;
-  for (const entry of await readQueueFile(config.queueFile)) {
-    if (entry.filename && existsSync(path.join(config.videosDir, entry.filename))) {
-      console.log(`  ${c.green("✓")} ${entry.filename}`);
-      await removeQueueEntryByName(config.queueFile, entry.filename);
-      completed++;
-    }
-  }
-  return completed;
-}
-
 // ============================================================================
 // MEGAcmd Transfers, Quota Parsing & Monitoring
 // ============================================================================
+
+const isActiveState = (state: string): boolean => /^(ACTIVE|COMPLETING)$/i.test(state);
 
 async function ensureMegaStarted(session: Session): Promise<void> {
   if (session.megaStarted) return;
@@ -504,39 +426,8 @@ async function detectLogQuota(logPath: string, startLine: number): Promise<numbe
   return chunk.trim() ? parseLogQuota(chunk) : null;
 }
 
-async function restoreQueueEntries(config: Config): Promise<{ completed: number; failed: number }> {
-  const entries = await readQueueFile(config.queueFile);
-  if (entries.length === 0) return { completed: 0, failed: 0 };
-
-  const activeNames = new Set((await listDownloadTransfers(config.videosDir)).map((t) => t.name));
-  let completed = 0;
-  let failed = 0;
-
-  for (const entry of entries) {
-    if (entry.filename && existsSync(path.join(config.videosDir, entry.filename))) {
-      console.log(`  ${c.green("✓")} ${entry.filename}`);
-      await removeQueueEntryByName(config.queueFile, entry.filename);
-      completed++;
-      continue;
-    }
-    if (entry.filename && activeNames.has(entry.filename)) continue;
-
-    const label = entry.title || entry.url;
-    const res = await exec(["mega-get", "-q", "--ignore-quota-warn", entry.url, config.videosDir]);
-    if (res.exitCode === 0) {
-      console.log(`  [restore] Re-queued: ${label}`);
-    } else {
-      console.error(`  [restore] Failed to re-queue (exit ${res.exitCode}): ${label}`);
-      if (res.stderr.trim()) console.error(`            ${res.stderr.trim()}`);
-      failed++;
-    }
-  }
-  return { completed, failed };
-}
-
 async function queueTabUrls(config: Config, options: CliOptions, tabs: readonly ChromeTab[]): Promise<number> {
   const existing = await listDownloadTransfers(config.videosDir);
-  const seenTags = new Set(existing.map((t) => t.tag));
   const activeNames = new Set(existing.map((t) => t.name).filter(Boolean));
   let failed = 0;
 
@@ -550,27 +441,15 @@ async function queueTabUrls(config: Config, options: CliOptions, tabs: readonly 
   for (let i = 0; i < tabs.length; i++) {
     const tab = tabs[i]!;
     const idx = `[${i + 1}/${tabs.length}]`;
-    const matched = [...activeNames].find((name) => tab.title.includes(name));
-
-    if (matched) {
-      await upsertQueueEntry(config.queueFile, { url: tab.url, filename: matched, title: tab.title });
+    if ([...activeNames].some((name) => tab.title.includes(name))) {
       console.log(`  ${idx} Already queued: ${tab.title}${await closeNote(tab.id)}`);
       continue;
     }
 
     const res = await exec(["mega-get", "-q", "--ignore-quota-warn", tab.url, config.videosDir]);
     if (res.exitCode === 0) {
-      let resolvedName = "";
       for (const t of await listDownloadTransfers(config.videosDir)) {
-        if (!seenTags.has(t.tag)) {
-          seenTags.add(t.tag);
-          if (t.name) activeNames.add(t.name);
-          resolvedName = t.name;
-        }
-      }
-      resolvedName ||= extractTitleFilename(tab.title);
-      if (!resolvedName || !existsSync(path.join(config.videosDir, resolvedName))) {
-        await upsertQueueEntry(config.queueFile, { url: tab.url, filename: resolvedName, title: tab.title });
+        if (t.name) activeNames.add(t.name);
       }
       console.log(`  ${idx} Queued: ${tab.title}${await closeNote(tab.id)}`);
     } else {
@@ -583,18 +462,46 @@ async function queueTabUrls(config: Config, options: CliOptions, tabs: readonly 
   return failed;
 }
 
+function reportFinishedTransfers(params: {
+  readonly tracked: Map<string, Transfer>;
+  readonly currentTags: ReadonlySet<string>;
+  readonly videosDir: string;
+  readonly live: LiveLine;
+  readonly labelPrefix?: string;
+  readonly reportFailures?: boolean;
+}): { completed: number; failed: number } {
+  const { tracked, currentTags, videosDir, live, labelPrefix = "", reportFailures = true } = params;
+  let completed = 0;
+  let failed = 0;
+
+  for (const [tag, prev] of [...tracked.entries()]) {
+    if (currentTags.has(tag)) continue;
+    live.clear();
+    const onDisk = existsSync(prev.dest) || (prev.name !== "" && existsSync(path.join(videosDir, prev.name)));
+    if (onDisk) {
+      console.log(`  ${c.green("✓")} ${labelPrefix}${prev.name} ${c.dim(`(${parseProgress(prev.progress).totalSize})`)}`);
+      completed++;
+    } else if (reportFailures) {
+      console.error(`  ${c.red("✗")} ${prev.name} (ended without local file; last: ${prev.progress})`);
+      failed++;
+    }
+    tracked.delete(tag);
+  }
+  return { completed, failed };
+}
+
 async function monitorTransfers(params: {
   readonly config: Config;
   readonly live: LiveLine;
   readonly logStartLine: number;
-}): Promise<{ quotaHit: QuotaHit | null; completed: number; failed: number }> {
+}): Promise<{ quotaHit: QuotaHit | null; completed: number; failed: number; hadTransfers: boolean }> {
   const { config, live, logStartLine } = params;
   await exec(["mega-transfers", "-r", "-a"]);
   const initial = await listDownloadTransfers(config.videosDir);
-  if (initial.length === 0) return { quotaHit: null, completed: 0, failed: 0 };
+  if (initial.length === 0) return { quotaHit: null, completed: 0, failed: 0, hadTransfers: false };
 
   section(`MEGA Downloads (${initial.length} in queue)`);
-  const tracked = new Map<string, Transfer>(initial.map((t) => [t.tag, t]));
+  const tracked = new Map(initial.map((t) => [t.tag, t]));
   let completed = 0;
   let failed = 0;
   let prevSig = "";
@@ -605,39 +512,29 @@ async function monitorTransfers(params: {
     const currentTags = new Set(current.map((t) => t.tag));
     for (const t of current) tracked.set(t.tag, t);
 
-    for (const [tag, prev] of [...tracked.entries()]) {
-      if (currentTags.has(tag)) continue;
-      live.clear();
-      const onDisk = existsSync(prev.dest) || (prev.name !== "" && existsSync(path.join(config.videosDir, prev.name)));
-      if (onDisk) {
-        console.log(`  ${c.green("✓")} ${prev.name} ${c.dim(`(${parseProgress(prev.progress).totalSize})`)}`);
-        completed++;
-      } else {
-        console.error(`  ${c.red("✗")} ${prev.name} (ended without local file; last: ${prev.progress})`);
-        failed++;
-      }
-      await removeQueueEntryByName(config.queueFile, prev.name);
-      tracked.delete(tag);
-    }
+    const finished = reportFinishedTransfers({ tracked, currentTags, videosDir: config.videosDir, live });
+    completed += finished.completed;
+    failed += finished.failed;
 
     if (current.length === 0) {
       live.clear();
-      return { quotaHit: null, completed, failed };
+      return { quotaHit: null, completed, failed, hadTransfers: true };
     }
 
-    const active = current.filter((t) => /^(ACTIVE|COMPLETING)$/i.test(t.state));
+    const active = current.filter((t) => isActiveState(t.state));
     const retrying = current.filter((t) => /^RETRYING$/i.test(t.state));
     if (active.length === 0 && retrying.length === 0 && current.every((t) => /^PAUSED$/i.test(t.state))) {
       await exec(["mega-transfers", "-r", "-a"]);
     }
 
     const focus = active[0] ?? retrying[0] ?? current[0]!;
-    const cols = termCols();
-    const bar = renderProgressBar(focus.progress, cols < 100 ? 12 : 20);
+    const bar = renderProgressBar(focus.progress, termCols() < 100 ? 12 : 20);
     const done = completed + failed;
-    const prefix = `  [${done + 1}/${done + current.length}] `;
-    const suffix = bar ? ` | ${bar} ${focus.progress} (${focus.state})` : ` | ${focus.progress} (${focus.state})`;
-    live.update(`${prefix}${truncateText(focus.name, Math.max(8, cols - prefix.length - suffix.length - 2))}${suffix}`);
+    live.updateFitted(
+      `  [${done + 1}/${done + current.length}] `,
+      focus.name,
+      bar ? ` | ${bar} ${focus.progress} (${focus.state})` : ` | ${focus.progress} (${focus.state})`,
+    );
 
     const sig = current.map((t) => `${t.tag}:${t.progress}:${t.state}`).join(";");
     if (active.length === 0 && retrying.length > 0) {
@@ -650,11 +547,10 @@ async function monitorTransfers(params: {
           const waitSec = logWait && logWait >= 60 ? logWait : config.defaultQuotaWaitSec;
           const targetEpochSec = nowSec() + waitSec;
           const resumeAt = formatResumeTime(targetEpochSec);
-          const quotaHit: QuotaHit = { remaining: current, waitSec, targetEpochSec, resumeAt };
           console.log(c.yellow(`Quota exceeded — ${current.length} remaining (resumes ~${resumeAt}, ~${formatHms(waitSec)}):`));
           printRemainingTransfers(current);
           await exec(["mega-transfers", "-p", "-a"]);
-          return { quotaHit, completed, failed };
+          return { quotaHit: { remaining: current, waitSec, targetEpochSec, resumeAt }, completed, failed, hadTransfers: true };
         }
       }
     } else {
@@ -677,25 +573,27 @@ async function waitForQuotaLift(params: {
   const baseline = await listDownloadTransfers(config.videosDir);
   if (baseline.length === 0) return (console.log("No remaining transfers in queue."), 0);
 
-  const baseByTag = new Map(baseline.map((t) => [t.tag, { transfer: t, pct: parseProgress(t.progress).pctHundredths }]));
+  const waitStartedAt = nowSec();
+  const baseTracked = new Map(baseline.map((t) => [t.tag, t]));
+  const basePct = new Map(baseline.map((t) => [t.tag, parseProgress(t.progress).pctHundredths]));
   let current = baseline;
 
   console.log(`Polling local queue every ${config.quotaPollSec}s (auto-resumes if quota opens early; Ctrl+C to stop).`);
   await exec(["mega-transfers", "-r", "-a"]);
 
-  const finishWait = async (stillActive: ReadonlySet<string>, msg: string): Promise<number> => {
+  const finishWait = (stillActive: ReadonlySet<string>, verb: string): number => {
     live.clear();
-    let done = 0;
-    for (const [tag, { transfer }] of baseByTag) {
-      if (stillActive.has(tag)) continue;
-      if (existsSync(transfer.dest) || (transfer.name && existsSync(path.join(config.videosDir, transfer.name)))) {
-        console.log(`  ${c.green("✓")} Completed during wait: ${transfer.name}`);
-        await removeQueueEntryByName(config.queueFile, transfer.name);
-        done++;
-      }
-    }
-    console.log(msg);
-    return done;
+    const { completed } = reportFinishedTransfers({
+      tracked: new Map(baseTracked),
+      currentTags: stillActive,
+      videosDir: config.videosDir,
+      live,
+      labelPrefix: "Completed during wait: ",
+      reportFailures: false,
+    });
+    const now = nowSec();
+    console.log(`${verb} at ${formatClockTime(now)} (waited ${formatHms(now - waitStartedAt)}).`);
+    return completed;
   };
 
   let pollCounter = config.quotaPollSec;
@@ -722,13 +620,13 @@ async function waitForQuotaLift(params: {
     if (pollCounter >= config.quotaPollSec || rem <= 0 || woke) {
       pollCounter = 0;
       current = await listDownloadTransfers(config.videosDir);
-      if (current.length === 0) return finishWait(new Set(), "Remaining transfer(s) finished during wait!");
+      if (current.length === 0) return finishWait(new Set(), "Remaining transfer(s) finished during wait");
 
       const seenTags = new Set(current.map((t) => t.tag));
       const lifted =
         current.length < baseline.length ||
-        current.some((t) => /^(ACTIVE|COMPLETING)$/i.test(t.state) || parseProgress(t.progress).pctHundredths > (baseByTag.get(t.tag)?.pct ?? 0));
-      if (lifted) return finishWait(seenTags, "Quota lifted! Continuing downloads...");
+        current.some((t) => isActiveState(t.state) || parseProgress(t.progress).pctHundredths > (basePct.get(t.tag) ?? 0));
+      if (lifted) return finishWait(seenTags, "Quota lifted — continuing downloads");
 
       if ((rem <= 0 || woke) && probeCooldown === 0) {
         live.update(woke ? "  Woke from sleep — probing MEGAcmd transfers..." : "  Quota timer reached — probing MEGAcmd transfers...");
@@ -739,16 +637,14 @@ async function waitForQuotaLift(params: {
         await Bun.sleep(8000);
 
         const probed = await listDownloadTransfers(config.videosDir);
-        if (probed.length === 0 || probed.some((t) => /^(ACTIVE|COMPLETING)$/i.test(t.state))) {
-          return finishWait(new Set(probed.map((t) => t.tag)), "Quota lifted! Continuing downloads...");
+        if (probed.length === 0 || probed.some((t) => isActiveState(t.state))) {
+          return finishWait(new Set(probed.map((t) => t.tag)), "Quota lifted — continuing downloads");
         }
 
         const newWait = await detectLogQuota(config.megaServerLog, probeLogStart);
-        if (newWait && newWait >= 60) {
-          targetEpochSec = nowSec() + newWait;
-          resumeAt = formatResumeTime(targetEpochSec);
-        } else if (rem <= 0) {
-          targetEpochSec = nowSec() + 300;
+        if ((newWait && newWait >= 60) || rem <= 0) {
+          const nextWait = newWait && newWait >= 60 ? newWait : 300;
+          targetEpochSec = nowSec() + nextWait;
           resumeAt = formatResumeTime(targetEpochSec);
         }
         rem = targetEpochSec - nowSec();
@@ -758,10 +654,11 @@ async function waitForQuotaLift(params: {
 
     if (probeCooldown > 0) probeCooldown--;
     const first = current[0]!;
-    const cols = termCols();
-    const prefix = `  Waiting ${formatHms(rem)} (~${resumeAt.split(" ")[0]}) | ${current.length} left | `;
-    const suffix = ` | ${parseProgress(first.progress).pctLabel} (${first.state})`;
-    live.update(`${prefix}${truncateText(first.name, Math.max(8, cols - prefix.length - suffix.length - 2))}${suffix}`);
+    live.updateFitted(
+      `  Waiting ${formatHms(rem)} (~${resumeAt.split(" ")[0]}) | ${current.length} left | `,
+      first.name,
+      ` | ${parseProgress(first.progress).pctLabel} (${first.state})`,
+    );
 
     await Bun.sleep(1000);
     pollCounter++;
@@ -847,8 +744,7 @@ async function runMoveStep(config: Config, options: CliOptions, hasQuotaPending:
     return;
   }
 
-  if (!(await isTcpReachable(config.smbHost, 445, 2000))) await wakeWinPc(config);
-  await mountVideosShare(config, options.resetPassword);
+  await ensureShareMounted(config, options.resetPassword);
 
   const rsyncBin = Bun.which("rsync") ?? fail("Missing required command: rsync");
   const progressFlag = (await exec([rsyncBin, "--help"])).stdout.includes("--info=") ? "--info=progress2" : "--progress";
@@ -889,22 +785,29 @@ async function runMoveStep(config: Config, options: CliOptions, hasQuotaPending:
   if (await isMounted(config.mountPoint)) console.log(`Free space after move:  ${humanKb(await dfAvailKb(config.mountPoint))}`);
 }
 
-async function isMounted(mountPoint: string): Promise<boolean> {
-  return (await exec(["mount"])).stdout.includes(` on ${mountPoint} (smbfs,`);
-}
+async function ensureShareMounted(config: Config, resetPassword: boolean): Promise<void> {
+  if (!(await isTcpReachable(config.smbHost, 445, 2000))) await wakeWinPc(config);
 
-async function isTcpReachable(host: string, port: number, timeoutMs: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const s = net.createConnection({ host, port });
-    const done = (ok: boolean) => (s.destroy(), resolve(ok));
-    s.setTimeout(timeoutMs, () => done(false));
-    s.once("connect", () => done(true));
-    s.once("error", () => done(false));
-  });
+  if (await isMounted(config.mountPoint)) {
+    const healthy = await readdir(config.mountPoint).then(() => true, () => false);
+    if (healthy) return console.log(`${config.mountPoint} is already mounted.`);
+    console.log(`Stale mount detected at ${config.mountPoint}; remounting...`);
+    await exec(["diskutil", "unmount", "force", config.mountPoint]);
+  }
+  await ensureKeychainPassword(config, resetPassword);
+
+  process.stdout.write(`Mounting smb://${config.smbHost}/${config.smbShare} -> ${config.mountPoint}... `);
+  const res = await exec(["osascript", "-e", `mount volume "smb://${config.smbHost}/${config.smbShare}"`]);
+  if (res.exitCode !== 0) fail("failed.\nIf the SMB password changed, re-run with --reset-password.");
+
+  for (let i = 0; i < 15; i++) {
+    if (await isMounted(config.mountPoint)) return console.log("mounted.");
+    await Bun.sleep(1000);
+  }
+  fail("timed out.");
 }
 
 async function wakeWinPc(config: Config): Promise<void> {
-  if (await isTcpReachable(config.smbHost, 445, 2000)) return console.log(`${config.smbHost} is already awake.`);
   if (!config.winpcMac) fail(`${config.smbHost} is unreachable and WINPC_MAC is not configured in ${config.envFile}.`);
   requireCommands(["wakeonlan"]);
 
@@ -935,24 +838,18 @@ async function ensureKeychainPassword(config: Config, force: boolean): Promise<v
   if (exitCode !== 0) fail("Failed to store SMB password in Keychain.");
 }
 
-async function mountVideosShare(config: Config, resetPassword: boolean): Promise<void> {
-  if (await isMounted(config.mountPoint)) {
-    const healthy = await readdir(config.mountPoint).then(() => true, () => false);
-    if (healthy) return console.log(`${config.mountPoint} is already mounted.`);
-    console.log(`Stale mount detected at ${config.mountPoint}; remounting...`);
-    await exec(["diskutil", "unmount", "force", config.mountPoint]);
-  }
-  await ensureKeychainPassword(config, resetPassword);
+async function isMounted(mountPoint: string): Promise<boolean> {
+  return (await exec(["mount"])).stdout.includes(` on ${mountPoint} (smbfs,`);
+}
 
-  process.stdout.write(`Mounting smb://${config.smbHost}/${config.smbShare} -> ${config.mountPoint}... `);
-  const res = await exec(["osascript", "-e", `mount volume "smb://${config.smbHost}/${config.smbShare}"`]);
-  if (res.exitCode !== 0) fail("failed.\nIf the SMB password changed, re-run with --reset-password.");
-
-  for (let i = 0; i < 15; i++) {
-    if (await isMounted(config.mountPoint)) return console.log("mounted.");
-    await Bun.sleep(1000);
-  }
-  fail("timed out.");
+async function isTcpReachable(host: string, port: number, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = net.createConnection({ host, port });
+    const done = (ok: boolean) => (s.destroy(), resolve(ok));
+    s.setTimeout(timeoutMs, () => done(false));
+    s.once("connect", () => done(true));
+    s.once("error", () => done(false));
+  });
 }
 
 // ============================================================================
@@ -971,21 +868,11 @@ function printRemainingTransfers(transfers: readonly Transfer[]): void {
   for (const t of transfers) console.log(`  • ${t.name} — ${t.progress} (${t.state})`);
 }
 
-function printDryRunPreview(
-  config: Config,
-  options: CliOptions,
-  tabs: readonly ChromeTab[],
-  savedQueue: readonly QueueEntry[],
-  partialFiles: readonly string[],
-): void {
-  if (tabs.length === 0 && savedQueue.length === 0 && partialFiles.length === 0) {
+function printDryRunPreview(options: CliOptions, tabs: readonly ChromeTab[], partialFiles: readonly string[]): void {
+  if (tabs.length === 0 && partialFiles.length === 0) {
     return console.log("No mega.nz file URLs or queued transfers found.");
   }
   section("MEGA Downloads (dry-run)");
-  if (savedQueue.length > 0) {
-    console.log(`Saved backup queue (${config.queueFile}): ${savedQueue.length} item(s)`);
-    for (const q of savedQueue) console.log(`  • ${q.title || q.url}`);
-  }
   if (partialFiles.length > 0) console.log(`Persisted partial transfer file(s): ${partialFiles.length}`);
   if (tabs.length > 0) {
     const order = options.sortSmallest && options.explicitUrls.length === 0 ? "smallest first" : "tab order";
@@ -1034,11 +921,16 @@ export function formatHms(sec: number): string {
   return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
+export function formatClockTime(epochSec: number): string {
+  const d = new Date(epochSec * 1000);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 export function formatResumeTime(epochSec: number): string {
   const d = new Date(epochSec * 1000);
   const p = (n: number) => String(n).padStart(2, "0");
   const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()]!;
-  return `${p(d.getHours())}:${p(d.getMinutes())} (${day} ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())})`;
+  return `${formatClockTime(epochSec)} (${day} ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())})`;
 }
 
 export function truncateText(text: string, maxLen: number): string {
@@ -1048,6 +940,7 @@ export function truncateText(text: string, maxLen: number): string {
 
 interface LiveLine {
   readonly update: (line: string) => void;
+  readonly updateFitted: (prefix: string, name: string, suffix: string) => void;
   readonly clear: () => void;
   readonly reset: () => void;
   readonly isActive: () => boolean;
@@ -1055,10 +948,15 @@ interface LiveLine {
 
 function createLiveLine(): LiveLine {
   let active = false;
+  const update = (line: string): void => {
+    process.stdout.write(`\r\x1b[K${truncateText(line, termCols() - 1)}`);
+    active = true;
+  };
   return {
-    update(line: string) {
-      process.stdout.write(`\r\x1b[K${truncateText(line, termCols() - 1)}`);
-      active = true;
+    update,
+    updateFitted(prefix: string, name: string, suffix: string) {
+      const budget = Math.max(8, termCols() - prefix.length - suffix.length - 2);
+      update(`${prefix}${truncateText(name, budget)}${suffix}`);
     },
     clear() {
       if (!active) return;

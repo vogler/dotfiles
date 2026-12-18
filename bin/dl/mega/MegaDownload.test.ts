@@ -1,11 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
+import { describe, expect, test } from "bun:test";
 import {
   classifyDest,
-  extractTitleFilename,
+  formatClockTime,
   formatHms,
   humanKb,
   isExcludedVideoEntry,
@@ -16,17 +12,13 @@ import {
   parseProgress,
   parseSizeBytes,
   parseTransfersTable,
-  readQueueFile,
-  removeQueueEntryByName,
   renderProgressBar,
   truncateText,
-  upsertQueueEntry,
 } from "./MegaDownload.ts";
 
 describe("parseCli", () => {
   test("uses sensible defaults", () => {
-    const opts = parseCli([]);
-    expect(opts).toEqual({
+    expect(parseCli([])).toEqual({
       closeTabs: true,
       sortSmallest: true,
       waitOnQuota: true,
@@ -99,17 +91,8 @@ describe("Chrome tab parsing", () => {
       ],
     });
 
-    const sorted = parseChromeTabsJson(json, true);
-    expect(sorted.map((t) => t.id)).toEqual(["3", "2", "5"]);
-
-    const tabOrder = parseChromeTabsJson(json, false);
-    expect(tabOrder.map((t) => t.id)).toEqual(["2", "3", "5"]);
-  });
-
-  test("extracts filenames from tab titles", () => {
-    expect(extractTitleFilename("1.82 GB - Clayface.2026.rar")).toBe("Clayface.2026.rar");
-    expect(extractTitleFilename("1.82 GB - Clayface.2026.rar - MEGA")).toBe("Clayface.2026.rar");
-    expect(extractTitleFilename("Download - MEGA")).toBe("");
+    expect(parseChromeTabsJson(json, true).map((t) => t.id)).toEqual(["3", "2", "5"]);
+    expect(parseChromeTabsJson(json, false).map((t) => t.id)).toEqual(["2", "3", "5"]);
     expect(parseSizeBytes("500 MB - Sample.rar")).toBe(500 * 1024 * 1024);
   });
 });
@@ -123,8 +106,7 @@ describe("parseTransfersTable", () => {
       "⇓|13|/public/Wicker.rar|/Users/test/Downloads/Videos/Wicker.rar|0.00% of    2.03 GB|QUEUED",
     ].join("\n");
 
-    const rows = parseTransfersTable(raw, "/Users/test/Downloads/Videos");
-    expect(rows).toEqual([
+    expect(parseTransfersTable(raw, "/Users/test/Downloads/Videos")).toEqual([
       {
         tag: "12",
         name: "Clayface.rar",
@@ -213,7 +195,6 @@ describe("classifyDest & isExcludedVideoEntry", () => {
 
   test("excludes hidden, partial, script, and archive files", () => {
     expect(isExcludedVideoEntry(".getxfer.123.mega")).toBe(true);
-    expect(isExcludedVideoEntry(".mega_queue.json")).toBe(true);
     expect(isExcludedVideoEntry("Movie.rar")).toBe(true);
     expect(isExcludedVideoEntry("MegaDownload.sh")).toBe(true);
     expect(isExcludedVideoEntry("Clayface.2026.1080p.mkv")).toBe(false);
@@ -221,7 +202,7 @@ describe("classifyDest & isExcludedVideoEntry", () => {
 });
 
 describe("formatting helpers", () => {
-  test("formats progress bars, sizes, HMS, and truncation", () => {
+  test("formats progress bars, sizes, HMS, clock time, and truncation", () => {
     expect(renderProgressBar("50.00% of 1800 MB", 10)).toBe("[#####.....]");
     expect(parseProgress("80.94% of 1862.58 MB")).toEqual({
       pctHundredths: 8094,
@@ -229,35 +210,9 @@ describe("formatting helpers", () => {
       totalSize: "1862.58 MB",
     });
     expect(formatHms(14023)).toBe("03:53:43");
+    expect(formatClockTime(0)).toMatch(/^\d{2}:\d{2}$/);
     expect(humanKb(2_097_152)).toBe("2.00 GB");
     expect(humanKb(5120)).toBe("5.0 MB");
     expect(truncateText("VeryLongMovieTitle.mkv", 12)).toBe("VeryLongM...");
-  });
-});
-
-describe("queue store persistence", () => {
-  let tmpDir = "";
-  let queueFile = "";
-
-  beforeEach(async () => {
-    tmpDir = await mkdtemp(path.join(os.tmpdir(), "mega-queue-test-"));
-    queueFile = path.join(tmpDir, ".mega_queue.json");
-  });
-
-  afterEach(async () => {
-    await rm(tmpDir, { recursive: true, force: true });
-  });
-
-  test("upserts, deduplicates, removes by name, and deletes empty file", async () => {
-    await upsertQueueEntry(queueFile, { url: "https://mega.nz/file/1#a", filename: "a.rar", title: "1 GB - a.rar" });
-    await upsertQueueEntry(queueFile, { url: "https://mega.nz/file/2#b", filename: "b.rar", title: "2 GB - b.rar" });
-    await upsertQueueEntry(queueFile, { url: "https://mega.nz/file/1#a", filename: "a-new.rar", title: "1 GB - a.rar" });
-
-    expect(await readQueueFile(queueFile)).toHaveLength(2);
-    await removeQueueEntryByName(queueFile, "a-new.rar");
-    expect((await readQueueFile(queueFile)).map((e) => e.filename)).toEqual(["b.rar"]);
-
-    await removeQueueEntryByName(queueFile, "b.rar");
-    expect(existsSync(queueFile)).toBe(false);
   });
 });
