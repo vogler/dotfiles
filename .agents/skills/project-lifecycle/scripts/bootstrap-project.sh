@@ -25,7 +25,7 @@ shift 2
 
 MODE="tab"
 TARGET_DIR="${HOME}/dev/c/${PROJECT_NAME}"
-PROMPT="Read PLAN.md and naming.md and begin implementing Phase 1. Keep code and personal data strictly separated, and verify with type checks and tests."
+PROMPT="Read PLAN.md and NAME.md and begin implementing Phase 1. Keep code and personal data strictly separated, and verify with type checks and tests."
 DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
@@ -66,8 +66,8 @@ case "$MODE" in
     ;;
 esac
 
-if [[ ! -f "${SOURCE_DIR}/PLAN.md" || ! -f "${SOURCE_DIR}/naming.md" ]]; then
-  echo "Source dir '${SOURCE_DIR}' must contain both PLAN.md and naming.md." >&2
+if [[ ! -f "${SOURCE_DIR}/PLAN.md" || ! -f "${SOURCE_DIR}/NAME.md" ]]; then
+  echo "Source dir '${SOURCE_DIR}' must contain both PLAN.md and NAME.md." >&2
   exit 1
 fi
 
@@ -88,7 +88,7 @@ if [[ ! -d "${TARGET_DIR}/.git" ]]; then
   run_step git -C "$TARGET_DIR" init
 fi
 
-for doc in PLAN.md naming.md; do
+for doc in PLAN.md NAME.md; do
   if [[ -e "${TARGET_DIR}/${doc}" ]]; then
     echo "Refusing to overwrite existing ${TARGET_DIR}/${doc}." >&2
     exit 1
@@ -96,8 +96,8 @@ for doc in PLAN.md naming.md; do
   run_step cp "${SOURCE_DIR}/${doc}" "${TARGET_DIR}/${doc}"
 done
 
-run_step git -C "$TARGET_DIR" add PLAN.md naming.md
-run_step git -C "$TARGET_DIR" commit -m "init: add PLAN.md and naming.md from inception"
+run_step git -C "$TARGET_DIR" add PLAN.md NAME.md
+run_step git -C "$TARGET_DIR" commit -m "init: add PLAN.md and NAME.md from inception"
 
 # 2. Launch interactive agy session in Rex inside the new repo
 if ! command -v rex >/dev/null 2>&1; then
