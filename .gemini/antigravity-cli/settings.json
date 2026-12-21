@@ -3,11 +3,11 @@
   "showFeedbackSurvey": false,
   "showTips": false,
   "notifications": true,
-  "model": "Gemini 4 Neon (High)",
+  "model": "Gemini Neon (High)",
   "title": {
     "type": "command",
     "command": "~/.gemini/antigravity-cli/title.sh",
-    "enabled": true
+    "enabled": false
   },
   "allowNonWorkspaceAccess": true,
   "toolPermission": "proceed-in-sandbox",
@@ -15,6 +15,7 @@
     "allow": [
       "command(rex session rename)",
       "command(rex session inspect)",
+      "command(bun)",
       "mcp(playwright/*)",
       "mcp(memory/*)",
       "mcp(fetch/*)"
