@@ -194,6 +194,12 @@ if [ -d ~/.gemini/config/skills ] && [ ! -L ~/.gemini/config/skills ]; then
   rmdir ~/.gemini/config/skills
 fi
 ln -sfn ../../.agents/skills ~/.gemini/config/skills
+# link custom skills tracked in dotfiles
+for skill_src in "$(pwd)"/.agents/skills/*/; do
+  if [ -d "$skill_src" ]; then
+    ln -sfn "${skill_src%/}" ~/.agents/skills/"$(basename "$skill_src")"
+  fi
+done
 # link skills bundled in global npm packages so npm updates keep them in sync
 if has npm; then
   npm_root=$(npm root -g)
