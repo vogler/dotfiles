@@ -10,6 +10,7 @@
 ## Modern Tooling & Languages (New Projects)
 - **Language Preference**: Default to strongly-typed languages with static checking. Prefer **TypeScript** over JavaScript over Python.
 - **JS / TS Runtime & Package Manager**: Prefer **`bun`** over `node`, `npm`, or `pnpm`.
+- **Runnable `bun .` Entrypoint**: Always make `bun .` work for runnable Bun/npm projects (not just `bun start`). Set `"module"` or `"main"` in `package.json` to the runnable entry file (or provide a root `index.ts`) — `"scripts.start"`, `"bin"`, and `"exports"` alone fail with `error: Module not found "."`. For framework-launched apps (e.g., Next.js, Vite), point it to a thin launcher script that delegates to the start/dev command (forwarding args, stdio, and exit code).
 - **Python Tooling**: Prefer **`uv`** for package management, virtual environments, and project execution over `venv`, `poetry`, or `pipenv`.
 - **Web Applications**: Prefer **Next.js** (App Router). Default to Server-Side Rendering (SSR) and Server Components; only use `"use client"` when interactive state or browser APIs strictly require it.
 
