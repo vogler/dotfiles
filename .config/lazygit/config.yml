@@ -8,3 +8,5 @@ gui:
   skipDiscardChangeWarning: true
   skipNoStagedFilesWarning: true
 promptToReturnFromSubprocess: false
+update:
+  method: never
