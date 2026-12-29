@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+  buildConfig,
+  buildWolCommand,
   classifyDest,
   formatClockTime,
   formatHms,
@@ -76,6 +78,31 @@ describe("parseEnvText", () => {
       MEGA_VIDEOS_DIR: "/Users/tester/Downloads/Videos",
       MIN_FREE_MB: "1024",
     });
+  });
+
+  test("buildConfig and buildWolCommand support remote SMB and SSH WoL", () => {
+    const cfg = buildConfig("/tmp/mega", "/tmp/mega/.env", {
+      WINPC_HOST: "MyPC",
+      WINPC_REMOTE_HOST: "mypc.tailnet.ts.net",
+      WINPC_MAC: "AA:BB:CC:DD:EE:FF",
+      WINPC_WOL_SSH_HOST: "lan-host",
+    });
+    expect(cfg.smbHost).toBe("MyPC");
+    expect(cfg.smbRemoteHost).toBe("mypc.tailnet.ts.net");
+    expect(cfg.wolSshHost).toBe("lan-host");
+    expect(buildWolCommand(cfg)).toEqual([
+      "ssh",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "ConnectTimeout=10",
+      "lan-host",
+      "wakeonlan 'AA:BB:CC:DD:EE:FF'; sleep 2; wakeonlan 'AA:BB:CC:DD:EE:FF'",
+    ]);
+    expect(buildWolCommand({ winpcMac: "AA:BB:CC:DD:EE:FF", wolSshHost: "" })).toEqual([
+      "wakeonlan",
+      "AA:BB:CC:DD:EE:FF",
+    ]);
   });
 });
 

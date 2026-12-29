@@ -57,7 +57,10 @@ async function main(): Promise<void> {
 
   if (options.resetPassword && options.dryRun) {
     if (!config.smbHost) fail(`WINPC_HOST is not set. Configure ${config.envFile} first.`);
-    return ensureKeychainPassword(config, true);
+    for (const host of [config.smbHost, config.smbRemoteHost].filter(Boolean)) {
+      await ensureKeychainPassword(config, host, true);
+    }
+    return;
   }
   if (options.moveOnly) return runMoveStep(config, options, false);
 
@@ -286,7 +289,7 @@ export function parseEnvText(text: string, homeDir = os.homedir()): Record<strin
   return out;
 }
 
-function buildConfig(scriptDir: string, envFile: string, env: Record<string, string | undefined>) {
+export function buildConfig(scriptDir: string, envFile: string, env: Record<string, string | undefined>) {
   const home = os.homedir();
   const videosDir = env.MEGA_VIDEOS_DIR || path.join(home, "Downloads", "Videos");
   const smbShare = env.WINPC_SHARE || "Videos";
@@ -299,6 +302,8 @@ function buildConfig(scriptDir: string, envFile: string, env: Record<string, str
     megaServerLog: env.MEGA_SERVER_LOG || path.join(home, ".megaCmd", "megacmdserver.log"),
     winpcMac: env.WINPC_MAC || "",
     smbHost: env.WINPC_HOST || "",
+    smbRemoteHost: env.WINPC_REMOTE_HOST || "",
+    wolSshHost: env.WINPC_WOL_SSH_HOST || "",
     smbShare,
     smbUser: env.WINPC_USER || "",
     mountPoint: `/Volumes/${smbShare}`,
@@ -785,8 +790,28 @@ async function runMoveStep(config: Config, options: CliOptions, hasQuotaPending:
   if (await isMounted(config.mountPoint)) console.log(`Free space after move:  ${humanKb(await dfAvailKb(config.mountPoint))}`);
 }
 
+export function buildWolCommand(config: Pick<Config, "winpcMac" | "wolSshHost">): string[] {
+  if (config.wolSshHost) {
+    const quotedMac = `'${config.winpcMac.replace(/'/g, "'\\''")}'`;
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", config.wolSshHost, `wakeonlan ${quotedMac}; sleep 2; wakeonlan ${quotedMac}`];
+  }
+  return ["wakeonlan", config.winpcMac];
+}
+
+async function findReachableSmbHost(hosts: readonly string[], timeoutMs = 2000): Promise<string | null> {
+  const results = await Promise.all(hosts.map((h) => isTcpReachable(h, 445, timeoutMs)));
+  const idx = results.findIndex(Boolean);
+  return idx >= 0 ? hosts[idx]! : null;
+}
+
 async function ensureShareMounted(config: Config, resetPassword: boolean): Promise<void> {
-  if (!(await isTcpReachable(config.smbHost, 445, 2000))) await wakeWinPc(config);
+  const hosts = [config.smbHost, config.smbRemoteHost].filter(Boolean);
+  let targetHost: string | null = (await isTcpReachable(config.smbHost, 445, 2000))
+    ? config.smbHost
+    : config.smbRemoteHost && (await isTcpReachable(config.smbRemoteHost, 445, 2000))
+      ? config.smbRemoteHost
+      : null;
+  if (!targetHost) targetHost = await wakeWinPc(config, hosts);
 
   if (await isMounted(config.mountPoint)) {
     const healthy = await readdir(config.mountPoint).then(() => true, () => false);
@@ -794,10 +819,10 @@ async function ensureShareMounted(config: Config, resetPassword: boolean): Promi
     console.log(`Stale mount detected at ${config.mountPoint}; remounting...`);
     await exec(["diskutil", "unmount", "force", config.mountPoint]);
   }
-  await ensureKeychainPassword(config, resetPassword);
+  await ensureKeychainPassword(config, targetHost, resetPassword);
 
-  process.stdout.write(`Mounting smb://${config.smbHost}/${config.smbShare} -> ${config.mountPoint}... `);
-  const res = await exec(["osascript", "-e", `mount volume "smb://${config.smbHost}/${config.smbShare}"`]);
+  process.stdout.write(`Mounting smb://${targetHost}/${config.smbShare} -> ${config.mountPoint}... `);
+  const res = await exec(["osascript", "-e", `mount volume "smb://${targetHost}/${config.smbShare}"`]);
   if (res.exitCode !== 0) fail("failed.\nIf the SMB password changed, re-run with --reset-password.");
 
   for (let i = 0; i < 15; i++) {
@@ -807,29 +832,45 @@ async function ensureShareMounted(config: Config, resetPassword: boolean): Promi
   fail("timed out.");
 }
 
-async function wakeWinPc(config: Config): Promise<void> {
+async function wakeWinPc(config: Config, hosts: readonly string[]): Promise<string> {
   if (!config.winpcMac) fail(`${config.smbHost} is unreachable and WINPC_MAC is not configured in ${config.envFile}.`);
-  requireCommands(["wakeonlan"]);
+  requireCommands([config.wolSshHost ? "ssh" : "wakeonlan"]);
 
-  process.stdout.write(`Waking ${config.smbHost} (${config.winpcMac})... `);
-  await exec(["wakeonlan", config.winpcMac]);
-  await Bun.sleep(2000);
-  await exec(["wakeonlan", config.winpcMac]);
+  const via = config.wolSshHost ? ` via ${config.wolSshHost}` : "";
+  process.stdout.write(`Waking ${config.smbHost} (${config.winpcMac}${via})... `);
 
-  for (let elapsed = 0; elapsed < config.wolTimeoutSec; elapsed += 2) {
-    if (await isTcpReachable(config.smbHost, 445, 2000)) return console.log(`reachable (${elapsed}s).`);
+  if (config.wolSshHost) {
+    const res = await exec(buildWolCommand(config));
+    if (res.exitCode !== 0) fail(`failed via ssh ${config.wolSshHost}: ${(res.stderr || res.stdout).trim()}`);
+  } else {
+    await exec(["wakeonlan", config.winpcMac]);
+    await Bun.sleep(2000);
+    await exec(["wakeonlan", config.winpcMac]);
+  }
+
+  const startedAt = Date.now();
+  while (true) {
+    const reachable = await findReachableSmbHost(hosts, 2000);
+    const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+    if (reachable) {
+      const label = reachable === config.smbHost ? "" : ` via ${reachable}`;
+      console.log(`reachable${label} (${elapsedSec}s).`);
+      return reachable;
+    }
+    if (elapsedSec >= config.wolTimeoutSec) break;
     await Bun.sleep(2000);
   }
-  fail(`timed out after ${config.wolTimeoutSec}s.`);
+  const hint = config.smbRemoteHost ? ` (checked ${hosts.join(", ")} — is Tailscale connected?)` : "";
+  fail(`timed out after ${config.wolTimeoutSec}s${hint}.`);
 }
 
-async function ensureKeychainPassword(config: Config, force: boolean): Promise<void> {
+async function ensureKeychainPassword(config: Config, host: string, force: boolean): Promise<void> {
   if (!config.smbUser) return;
-  if (!force && (await exec(["security", "find-internet-password", "-s", config.smbHost, "-a", config.smbUser, "-r", "smb "])).exitCode === 0) return;
-  console.log(`Enter SMB password for ${config.smbUser}@${config.smbHost} (saved to macOS Login Keychain):`);
+  if (!force && (await exec(["security", "find-internet-password", "-s", host, "-a", config.smbUser, "-r", "smb "])).exitCode === 0) return;
+  console.log(`Enter SMB password for ${config.smbUser}@${host} (saved to macOS Login Keychain):`);
   const { exitCode } = await exec(
     [
-      "security", "add-internet-password", "-U", "-a", config.smbUser, "-s", config.smbHost, "-r", "smb ",
+      "security", "add-internet-password", "-U", "-a", config.smbUser, "-s", host, "-r", "smb ",
       "-D", "Network Password", "-T", "/System/Library/CoreServices/NetAuthAgent.app/Contents/MacOS/NetAuthSysAgent",
       "-T", "/sbin/mount_smbfs", "-w",
     ],
